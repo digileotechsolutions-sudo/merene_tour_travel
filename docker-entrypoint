@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+
+if [ -z "${APP_KEY:-}" ]; then
+    echo "APP_KEY must be configured before the application can start." >&2
+    exit 1
+fi
+
+if [ "${DB_CONNECTION:-sqlite}" != "sqlite" ] || [ -n "${DB_URL:-}" ]; then
+    echo "This deployment requires a local SQLite DB_CONNECTION without DB_URL." >&2
+    exit 1
+fi
+
+DATA_DIR="${RAILWAY_VOLUME_MOUNT_PATH:-${MERENE_DATA_DIR:-/data}}"
+DB_DIR="${DATA_DIR}/laravel"
+DB_DATABASE="${DB_DATABASE:-${DB_DIR}/database.sqlite}"
+MEDIA_STORAGE_PATH="${MEDIA_STORAGE_PATH:-${DATA_DIR}/media}"
+SESSION_FILES="${SESSION_FILES:-${DATA_DIR}/sessions}"
+LEGACY_DATABASE="${MERENE_LEGACY_DATABASE:-${DATA_DIR}/consultations.sqlite}"
+
+mkdir -p "$DATA_DIR" "$DB_DIR" "$MEDIA_STORAGE_PATH" "$SESSION_FILES" storage/framework/cache/data storage/framework/sessions storage/framework/views bootstrap/cache
+case "$(realpath -m "$DB_DATABASE")" in
+    "$(realpath -m "$DB_DIR")"/*) ;;
+    *)
+        echo "DB_DATABASE must be a separate file inside ${DB_DIR}; the legacy source is never a migration target." >&2
+        exit 1
+        ;;
+esac
+if [ -f "$LEGACY_DATABASE" ] && [ "$(realpath -m "$DB_DATABASE")" = "$(realpath "$LEGACY_DATABASE")" ]; then
+    echo "DB_DATABASE points to the legacy source database; refusing to run migrations." >&2
+    exit 1
+fi
+touch "$DB_DATABASE"
+chown www-data:www-data "$DB_DIR" "$DB_DATABASE"
+chown -R www-data:www-data "$MEDIA_STORAGE_PATH" "$SESSION_FILES" storage/framework bootstrap/cache
+
+SESSION_SECURE_COOKIE="${SESSION_SECURE_COOKIE:-true}"
+export DB_DATABASE MEDIA_STORAGE_PATH SESSION_FILES SESSION_SECURE_COOKIE
+php artisan migrate --force
+
+PORT="${PORT:-8080}"
+sed -ri "s/^Listen 80$/Listen ${PORT}/" /etc/apache2/ports.conf
+sed -ri "s/<VirtualHost \\*:80>/<VirtualHost *:${PORT}>/" /etc/apache2/sites-available/000-default.conf
+exec apache2-foreground
